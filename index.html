@@ -34,7 +34,7 @@
     <div id="results"><div class="item empty"><span class="emoji">📍</span>بعد از دریافت موقعیت، سرویس‌های ثبت‌شده در نقشه اینجا نمایش داده می‌شن.</div></div>
     <p class="maphint">اطلاعات از نقشهٔ آزاد OpenStreetMap می‌آید و ممکن است کامل یا به‌روز نباشد. مکان‌هایی که خودت اضافه می‌کنی فعلاً فقط روی همین دستگاه ذخیره می‌شوند و هنوز برای دیگران ارسال نمی‌شوند.</p>
   </main>
-  <footer>نسخهٔ آزمایشی ۰٫۷ «کجاست» · داده‌های نقشه: © OpenStreetMap · سرویس جست‌وجو: Overpass API</footer>
+  <footer>نسخهٔ آزمایشی ۰٫۸ «کجاست» · داده‌های نقشه: © OpenStreetMap · سرویس جست‌وجو: Overpass API</footer>
   <div class="overlay" id="overlay"><aside class="drawer"><div class="drawerhead"><strong>منوی کجاست</strong><button class="close" id="closeMenu">✕</button></div>
     <button class="menuitem" id="addPlace"><span>➕</span><span>افزودن آدرس جدید<small>ثبت یک سرویس روی نقشه</small></span></button>
     <button class="menuitem" id="editCenter"><span>📍</span><span>اصلاح موقعیت جست‌وجو<small>انتخاب دستی نقطهٔ موردنظر</small></span></button>
@@ -62,11 +62,13 @@
     const DEFAULT_CENTER = [35.6892, 51.3890];
     const SEARCH_RADIUS_METERS = 8000;
     const CACHE_TTL_MS = 15 * 60 * 1000;
-    const CACHE_PREFIX = 'kojast-search-v07:';
+    const CACHE_PREFIX = 'kojast-search-v08:';
     const LOCAL_KEY = 'kojast-local-places';
+    // The old primary endpoint has had a prolonged 502 outage, and kumi.systems
+    // moved to private.coffee. Keep two current community instances with fallback.
     const OVERPASS_ENDPOINTS = [
-      'https://overpass-api.de/api/interpreter',
-      'https://overpass.kumi.systems/api/interpreter'
+      'https://overpass.private.coffee/api/interpreter',
+      'https://maps.vk.com/osm/tools/overpass/api/'
     ];
 
     let map, user = [...DEFAULT_CENTER], userLocated = false, userMarker = null;
@@ -210,8 +212,15 @@
       let lastError;
       for (const endpoint of OVERPASS_ENDPOINTS) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-        try { return await requestEndpoint(endpoint, query, 9000, signal); }
-        catch (error) { lastError = error; if (signal.aborted) throw error; console.warn('Overpass request failed:', endpoint, error); }
+        try {
+          // Try the current primary instance first, then fall back to another
+          // community instance. This avoids the known-overloaded overpass-api.de.
+          return await requestEndpoint(endpoint, query, 7000, signal);
+        } catch (error) {
+          lastError = error;
+          if (signal.aborted) throw error;
+          console.warn('Overpass request failed:', endpoint, error);
+        }
       }
       throw lastError || new Error('No Overpass endpoint available');
     }
