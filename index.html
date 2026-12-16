@@ -34,7 +34,7 @@
     <div id="results"><div class="item empty"><span class="emoji">📍</span>بعد از دریافت موقعیت، سرویس‌های ثبت‌شده در نقشه اینجا نمایش داده می‌شن.</div></div>
     <p class="maphint">اطلاعات از نقشهٔ آزاد OpenStreetMap می‌آید و ممکن است کامل یا به‌روز نباشد. مکان‌هایی که خودت اضافه می‌کنی فعلاً فقط روی همین دستگاه ذخیره می‌شوند و هنوز برای دیگران ارسال نمی‌شوند.</p>
   </main>
-  <footer>نسخهٔ آزمایشی ۰٫۸ «کجاست» · داده‌های نقشه: © OpenStreetMap · سرویس جست‌وجو: Overpass API</footer>
+  <footer>نسخهٔ آزمایشی ۰٫۹ «کجاست» · داده‌های نقشه: © OpenStreetMap · سرویس جست‌وجو: Overpass API</footer>
   <div class="overlay" id="overlay"><aside class="drawer"><div class="drawerhead"><strong>منوی کجاست</strong><button class="close" id="closeMenu">✕</button></div>
     <button class="menuitem" id="addPlace"><span>➕</span><span>افزودن آدرس جدید<small>ثبت یک سرویس روی نقشه</small></span></button>
     <button class="menuitem" id="editCenter"><span>📍</span><span>اصلاح موقعیت جست‌وجو<small>انتخاب دستی نقطهٔ موردنظر</small></span></button>
@@ -62,14 +62,24 @@
     const DEFAULT_CENTER = [35.6892, 51.3890];
     const SEARCH_RADIUS_METERS = 8000;
     const CACHE_TTL_MS = 15 * 60 * 1000;
-    const CACHE_PREFIX = 'kojast-search-v08:';
+    const CACHE_PREFIX = 'kojast-search-v09:';
     const LOCAL_KEY = 'kojast-local-places';
-    // The old primary endpoint has had a prolonged 502 outage, and kumi.systems
-    // moved to private.coffee. Keep two current community instances with fallback.
-    const OVERPASS_ENDPOINTS = [
+    // Public Overpass servers are best-effort. For Iran, try the Asia-only
+    // Geofabrik mirror first, then two global instances. The VK endpoint MUST
+    // include /interpreter; the old v0.8 path was incomplete.
+    const OVERPASS_GLOBAL_ENDPOINTS = [
       'https://overpass.private.coffee/api/interpreter',
-      'https://maps.vk.com/osm/tools/overpass/api/'
+      'https://maps.vk.com/osm/tools/overpass/api/interpreter'
     ];
+    const OVERPASS_ASIA_ENDPOINT = 'https://ovp.dresel.systems/api-as/interpreter';
+    function isIranCoordinate(lat, lon) {
+      return lat >= 24 && lat <= 40.5 && lon >= 43.5 && lon <= 64.5;
+    }
+    function getOverpassEndpoints() {
+      return isIranCoordinate(user[0], user[1])
+        ? [OVERPASS_ASIA_ENDPOINT, ...OVERPASS_GLOBAL_ENDPOINTS]
+        : [...OVERPASS_GLOBAL_ENDPOINTS];
+    }
 
     let map, user = [...DEFAULT_CENTER], userLocated = false, userMarker = null;
     let markers = [], places = [], filter = 'all', mode = 'normal';
@@ -182,7 +192,7 @@
     }
     function makeQuery() {
       const [lat, lon] = user;
-      return `[out:json][timeout:8];(node[amenity=toilets](around:${SEARCH_RADIUS_METERS},${lat},${lon});way[amenity=toilets](around:${SEARCH_RADIUS_METERS},${lat},${lon});relation[amenity=toilets](around:${SEARCH_RADIUS_METERS},${lat},${lon}););out center tags;`;
+      return `[out:json][timeout:10];(node[amenity=toilets](around:${SEARCH_RADIUS_METERS},${lat},${lon});way[amenity=toilets](around:${SEARCH_RADIUS_METERS},${lat},${lon});relation[amenity=toilets](around:${SEARCH_RADIUS_METERS},${lat},${lon}););out center tags;`;
     }
     async function requestEndpoint(endpoint, query, timeoutMs, signal) {
       const controller = new AbortController();
@@ -209,20 +219,27 @@
     }
     async function fetchNearby(signal) {
       const query = makeQuery();
-      let lastError;
-      for (const endpoint of OVERPASS_ENDPOINTS) {
+      const endpoints = getOverpassEndpoints();
+      const failures = [];
+      for (const endpoint of endpoints) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
         try {
-          // Try the current primary instance first, then fall back to another
-          // community instance. This avoids the known-overloaded overpass-api.de.
-          return await requestEndpoint(endpoint, query, 7000, signal);
+          // The server-side query budget is 10s; allow extra time for the
+          // response to travel and be parsed. v0.8 aborted at 7s, before the
+          // server's own 8s budget could finish.
+          return await requestEndpoint(endpoint, query, 12000, signal);
         } catch (error) {
-          lastError = error;
           if (signal.aborted) throw error;
+          const host = new URL(endpoint).host;
+          const reason = error?.name === 'AbortError' ? 'مهلت پاسخ تمام شد' :
+            (error?.message || 'خطای شبکه').slice(0, 90);
+          failures.push(host + ': ' + reason);
           console.warn('Overpass request failed:', endpoint, error);
         }
       }
-      throw lastError || new Error('No Overpass endpoint available');
+      const error = new Error('All Overpass endpoints failed');
+      error.endpointFailures = failures;
+      throw error;
     }
     async function loadNearby(force = false) {
       if (activeLoad && !force) return activeLoad;
@@ -249,8 +266,9 @@
           else showStatus(`${elements.length} مکان از نقشه پیدا شد. موارد ذخیره‌شده روی دستگاه هم در فهرست آمده‌اند.`, 'good');
         } catch (error) {
           if (requestId !== loadSequence || error?.name === 'AbortError') return;
-          if (hasCache) showStatus('ارتباط با سرورهای نقشه برقرار نشد؛ نتایج ذخیره‌شده نمایش داده می‌شوند. بعداً دوباره تلاش کن.', 'error');
-          else { drawPlaces([]); showStatus('سرورهای عمومی نقشه پاسخ ندادند. اینترنت را بررسی کن یا کمی بعد دوباره تلاش کن.', 'error'); }
+          const detail = Array.isArray(error?.endpointFailures) ? ' (' + error.endpointFailures.join('؛ ') + ')' : '';
+          if (hasCache) showStatus('ارتباط با سرورهای نقشه برقرار نشد؛ نتایج ذخیره‌شده نمایش داده می‌شوند. خطاها: ' + detail, 'error');
+          else { drawPlaces([]); showStatus('هیچ‌یک از سرورهای جست‌وجو پاسخ ندادند. ممکن است دسترسی این شبکه به سرویس‌های عمومی محدود باشد. جزئیات: ' + detail, 'error'); }
         } finally {
           if (requestId === loadSequence) $('refresh').disabled = false;
         }
